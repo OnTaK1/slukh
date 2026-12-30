@@ -71,6 +71,16 @@ object AppSettings {
     var libraryTrees by mutableStateOf(listOf<String>())
         private set
 
+    var crossfadeEnabled by mutableStateOf(false)
+        private set
+
+    var crossfadeSec by mutableStateOf(6)
+        private set
+
+    /** Индекс в TransitionCurve: 0 плавно, 1 линейно, 2 нарастание. */
+    var crossfadeCurve by mutableStateOf(0)
+        private set
+
     /** Прошёл ли пользователь приветствие */
     var onboarded by mutableStateOf(false)
         private set
@@ -101,6 +111,9 @@ object AppSettings {
         lastUpdateCheck = p.getLong("last_update_check", 0L)
         suggestionsEnabled = p.getBoolean("suggestions", true)
         suggestMinPlays = p.getInt("suggest_min", 3)
+        crossfadeEnabled = p.getBoolean("crossfade", false)
+        crossfadeSec = p.getInt("crossfade_sec", 6)
+        crossfadeCurve = p.getInt("crossfade_curve", 0)
         libraryTrees = p.getString("library_trees", "").orEmpty().split('\n').filter { it.isNotBlank() }
         onboarded = p.getBoolean("onboarded", false)
     }
@@ -178,6 +191,21 @@ object AppSettings {
     fun setSuggestionsEnabled(context: Context, value: Boolean) {
         suggestionsEnabled = value
         prefs(context).edit().putBoolean("suggestions", value).apply()
+    }
+
+    fun setCrossfadeEnabled(context: Context, value: Boolean) {
+        crossfadeEnabled = value
+        prefs(context).edit().putBoolean("crossfade", value).apply()
+    }
+
+    fun setCrossfadeSec(context: Context, value: Int) {
+        crossfadeSec = value
+        prefs(context).edit().putInt("crossfade_sec", value).apply()
+    }
+
+    fun setCrossfadeCurve(context: Context, value: Int) {
+        crossfadeCurve = value
+        prefs(context).edit().putInt("crossfade_curve", value).apply()
     }
 
     fun setSuggestMinPlays(context: Context, value: Int) {

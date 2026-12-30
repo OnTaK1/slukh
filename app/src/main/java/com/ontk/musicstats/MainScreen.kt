@@ -33,6 +33,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.layout.onSizeChanged
 
 @Composable
 private fun NavIcon(kind: Int, color: Color) {
@@ -100,6 +105,7 @@ private fun RowScope.NavItem(selected: Boolean, label: String, kind: Int, onClic
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen() {
     val context = LocalContext.current
@@ -111,6 +117,7 @@ fun MainScreen() {
     LaunchedEffect(Unit) {
         GenreResolver.requestMissing(context)
         Maintenance.onAppStart(context)
+        PlayerController.connect(context)
     }
 
     // приветствие для новых пользователей
@@ -126,47 +133,58 @@ fun MainScreen() {
         return
     }
 
-    // плейлист периода
-    val playlistIndex = Overlay.playlistPeriod
-    if (playlistIndex != null) {
-        PlaylistScreen(Period.entries[playlistIndex]) { Overlay.playlistPeriod = null }
-        return
-    }
+    // плеер выезжает снизу поверх текущего экрана
+    Box(modifier = Modifier.fillMaxSize().onSizeChanged { PlayerSheet.heightPx = it.height.toFloat() }) {
+        // плейлист периода
+        val playlistIndex = Overlay.playlistPeriod
+        if (playlistIndex != null) {
+            PlaylistScreen(Period.entries[playlistIndex]) { Overlay.playlistPeriod = null }
+        } else {
+            val imeVisible = WindowInsets.isImeVisible
 
-    Scaffold(
-        containerColor = cs.background,
-        contentColor = cs.onBackground,
-        bottomBar = {
-            Column {
-                if (tab != 0 && tab != 4 && now != null) MiniPlayer(now)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(cs.outline)
-                )
-                NavigationBar(
-                    containerColor = cs.background,
-                    contentColor = cs.onBackground,
-                    tonalElevation = 0.dp
-                ) {
-                    NavItem(tab == 0, "Главная", 0) { tab = 0 }
-                    NavItem(tab == 1, "Итоги", 1) { tab = 1 }
-                    NavItem(tab == 4, "Музыка", 4) { tab = 4 }
-                    NavItem(tab == 3, "Друзья", 3) { tab = 3 }
-                    NavItem(tab == 2, "Настройки", 2) { tab = 2 }
+            Scaffold(
+                containerColor = cs.background,
+                contentColor = cs.onBackground,
+                bottomBar = {
+                    // с открытой клавиатурой нижняя панель прячется, чтобы не перекрывать результаты
+                    if (!imeVisible) Column {
+                        if (PlayerController.hasMedia && (PlayerController.isPlaying || now?.playing != true)) {
+                            MiniBar { Overlay.playerOpen = true }
+                        } else if (tab != 0 && now != null) {
+                            MiniPlayer(now)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(cs.outline)
+                        )
+                        NavigationBar(
+                            containerColor = cs.background,
+                            contentColor = cs.onBackground,
+                            tonalElevation = 0.dp
+                        ) {
+                            NavItem(tab == 0, "Главная", 0) { tab = 0 }
+                            NavItem(tab == 1, "Итоги", 1) { tab = 1 }
+                            NavItem(tab == 4, "Музыка", 4) { tab = 4 }
+                            NavItem(tab == 3, "Друзья", 3) { tab = 3 }
+                            NavItem(tab == 2, "Настройки", 2) { tab = 2 }
+                        }
+                    }
+                }
+            ) { inner ->
+                Box(modifier = Modifier.padding(inner).consumeWindowInsets(inner).fillMaxSize().imePadding()) {
+                    when (tab) {
+                        0 -> HomeScreen()
+                        1 -> RecapScreen()
+                        3 -> FriendsScreen()
+                        4 -> LibraryScreen()
+                        else -> SettingsScreen()
+                    }
                 }
             }
         }
-    ) { inner ->
-        Box(modifier = Modifier.padding(inner).fillMaxSize().imePadding()) {
-            when (tab) {
-                0 -> HomeScreen()
-                1 -> RecapScreen()
-                3 -> FriendsScreen()
-                4 -> LibraryScreen()
-                else -> SettingsScreen()
-            }
-        }
+
+        PlayerSheetHost()
     }
 }

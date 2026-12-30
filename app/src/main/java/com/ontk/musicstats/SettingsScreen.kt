@@ -185,6 +185,7 @@ fun SettingsScreen() {
 
         item { KeySetupCard() }
         item { SuggestionsPanel() }
+        item { PlaybackSettingsPanel() }
         item { BackupPanel() }
         item { UpdatePanel() }
         item {

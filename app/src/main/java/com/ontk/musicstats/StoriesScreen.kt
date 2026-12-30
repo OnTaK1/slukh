@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 object Overlay {
     var storiesPeriod by mutableStateOf<Int?>(null)
     var playlistPeriod by mutableStateOf<Int?>(null)
+    var playerOpen by mutableStateOf(false)
 }
 
 private class Story(

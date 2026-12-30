@@ -22,7 +22,7 @@ data class ArtistStat(
 )
 
 class StatsDb private constructor(context: Context) :
-    SQLiteOpenHelper(context, "stats.db", null, 7) {
+    SQLiteOpenHelper(context, "stats.db", null, 8) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createPlayTables(db)
@@ -50,7 +50,7 @@ class StatsDb private constructor(context: Context) :
         if (oldVersion < 6) {
             createFriendsTable(db)
         }
-        if (oldVersion < 7) {
+        if (oldVersion < 8) {
             createLibraryTables(db)
         }
     }

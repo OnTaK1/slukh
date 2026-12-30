@@ -59,7 +59,7 @@ data class ScannedFile(
     val durationMs: Long
 )
 
-enum class LibrarySort { ALL, FREQUENT, RECENT }
+enum class LibrarySort { TITLE, ARTIST, POPULAR, ADDED }
 
 // ---------- таблицы ----------
 
@@ -83,6 +83,17 @@ fun createLibraryTables(db: SQLiteDatabase) {
         "CREATE TABLE IF NOT EXISTS dismissed_suggestions (" +
                 "track_key TEXT PRIMARY KEY, dismissed_at INTEGER NOT NULL)"
     )
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS playlists (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at INTEGER NOT NULL)"
+    )
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS playlist_tracks (" +
+                "playlist_id INTEGER NOT NULL, track_key TEXT NOT NULL, artists TEXT NOT NULL, " +
+                "title TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (playlist_id, track_key))"
+    )
+    createTransitionTable(db)
+    createLyricsTable(db)
 }
 
 // ---------- запросы к библиотеке ----------
@@ -95,19 +106,37 @@ fun StatsDb.libraryCount(): Int =
  * Треки библиотеки. Поиск идёт по заранее приведённому к нижнему регистру полю:
  * стандартный LIKE в SQLite не различает регистр только у латиницы, а не у кириллицы.
  * Один и тот же трек из разных источников показывается один раз.
+ * [artistKey] и [album] сужают выдачу до одного исполнителя или альбома.
  */
-fun StatsDb.libraryTracks(query: String, sort: LibrarySort, limit: Int = 1000): List<LibraryTrack> {
+fun StatsDb.libraryTracks(
+    query: String,
+    sort: LibrarySort,
+    limit: Int = 1000,
+    artistKey: String? = null,
+    album: String? = null,
+    onlyPlayed: Boolean = false
+): List<LibraryTrack> {
     val args = ArrayList<String>()
-    var where = ""
+    val conditions = ArrayList<String>()
     if (query.isNotBlank()) {
-        where = "WHERE l.search LIKE ?"
+        conditions.add("l.search LIKE ?")
         args.add("%${query.trim().lowercase()}%")
     }
-    val outerWhere = if (sort == LibrarySort.FREQUENT) "WHERE plays > 0" else ""
+    if (artistKey != null) {
+        conditions.add("(',' || l.artist_keys || ',') LIKE ?")
+        args.add("%,$artistKey,%")
+    }
+    if (album != null) {
+        conditions.add("l.album = ?")
+        args.add(album)
+    }
+    val where = if (conditions.isEmpty()) "" else "WHERE " + conditions.joinToString(" AND ")
+    val outerWhere = if (onlyPlayed) "WHERE plays > 0" else ""
     val order = when (sort) {
-        LibrarySort.ALL -> "artists COLLATE NOCASE, title COLLATE NOCASE"
-        LibrarySort.FREQUENT -> "plays DESC, artists COLLATE NOCASE"
-        LibrarySort.RECENT -> "added_at DESC"
+        LibrarySort.TITLE -> "title COLLATE NOCASE"
+        LibrarySort.ARTIST -> "artists COLLATE NOCASE, title COLLATE NOCASE"
+        LibrarySort.POPULAR -> "plays DESC, artists COLLATE NOCASE"
+        LibrarySort.ADDED -> "added_at DESC"
     }
     val sql = "SELECT uri, title, artists, artist_keys, album, duration_ms, track_key, plays FROM (" +
             "SELECT MIN(l.uri) AS uri, l.title AS title, l.artists AS artists, " +
@@ -127,6 +156,180 @@ fun StatsDb.libraryTracks(query: String, sort: LibrarySort, limit: Int = 1000): 
             )
         }
         list
+    }
+}
+
+/** Треки библиотеки, которые недавно звучали (в любом плеере), самые свежие первыми. */
+fun StatsDb.recentLibraryTracks(limit: Int = 60): List<LibraryTrack> =
+    readableDatabase.rawQuery(
+        "SELECT MIN(l.uri), l.title, l.artists, l.artist_keys, l.album, l.duration_ms, l.track_key, " +
+                "(SELECT COUNT(*) FROM plays p2 WHERE p2.track_key = l.track_key), MAX(p.played_at) AS last " +
+                "FROM library_tracks l JOIN plays p ON p.track_key = l.track_key " +
+                "GROUP BY l.track_key ORDER BY last DESC LIMIT $limit", null
+    ).use { c ->
+        val list = mutableListOf<LibraryTrack>()
+        while (c.moveToNext()) {
+            list.add(
+                LibraryTrack(
+                    c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                    c.getString(4).orEmpty(), c.getLong(5), c.getString(6), c.getInt(7)
+                )
+            )
+        }
+        list
+    }
+
+fun StatsDb.isFavorite(trackKey: String): Boolean =
+    readableDatabase.rawQuery("SELECT 1 FROM favorites WHERE track_key = ?", arrayOf(trackKey))
+        .use { it.moveToFirst() }
+
+data class ArtistEntry(val key: String, val name: String, val count: Int)
+data class AlbumEntry(val album: String, val artists: String, val count: Int)
+data class PlaylistInfo(val id: Long, val name: String, val count: Int)
+
+/** Сколько треков в библиотеке и их общая длительность. */
+fun StatsDb.libraryTotals(): Pair<Int, Long> =
+    readableDatabase.rawQuery(
+        "SELECT COUNT(DISTINCT track_key), COALESCE(SUM(duration_ms), 0) FROM library_tracks", null
+    ).use { if (it.moveToFirst()) it.getInt(0) to it.getLong(1) else 0 to 0L }
+
+/** Исполнители библиотеки (в том числе гостевые) с числом треков. */
+fun StatsDb.libraryArtists(): List<ArtistEntry> {
+    val names = HashMap<String, String>()
+    val counts = HashMap<String, Int>()
+    readableDatabase.rawQuery("SELECT DISTINCT track_key, artists FROM library_tracks", null).use { c ->
+        while (c.moveToNext()) {
+            TrackParser.splitArtists(c.getString(1)).forEach { name ->
+                val key = TrackParser.key(name)
+                if (key.isNotEmpty()) {
+                    names.putIfAbsent(key, name)
+                    counts[key] = (counts[key] ?: 0) + 1
+                }
+            }
+        }
+    }
+    return counts.entries
+        .map { ArtistEntry(it.key, names[it.key].orEmpty(), it.value) }
+        .sortedBy { it.name.lowercase() }
+}
+
+fun StatsDb.libraryAlbums(): List<AlbumEntry> =
+    readableDatabase.rawQuery(
+        "SELECT album, MIN(artists), COUNT(DISTINCT track_key) FROM library_tracks " +
+                "WHERE album IS NOT NULL AND album <> '' GROUP BY album ORDER BY album COLLATE NOCASE", null
+    ).use { c ->
+        val list = mutableListOf<AlbumEntry>()
+        while (c.moveToNext()) list.add(AlbumEntry(c.getString(0), c.getString(1), c.getInt(2)))
+        list
+    }
+
+// ---------- свои плейлисты ----------
+
+fun StatsDb.playlists(): List<PlaylistInfo> =
+    readableDatabase.rawQuery(
+        "SELECT p.id, p.name, (SELECT COUNT(*) FROM playlist_tracks t WHERE t.playlist_id = p.id) " +
+                "FROM playlists p ORDER BY p.created_at DESC", null
+    ).use { c ->
+        val list = mutableListOf<PlaylistInfo>()
+        while (c.moveToNext()) list.add(PlaylistInfo(c.getLong(0), c.getString(1), c.getInt(2)))
+        list
+    }
+
+fun StatsDb.createPlaylist(name: String): Long {
+    val values = ContentValues().apply {
+        put("name", name.trim())
+        put("created_at", System.currentTimeMillis())
+    }
+    return writableDatabase.insert("playlists", null, values)
+}
+
+fun StatsDb.deletePlaylist(id: Long) {
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+        db.delete("playlist_tracks", "playlist_id = ?", arrayOf(id.toString()))
+        db.delete("playlists", "id = ?", arrayOf(id.toString()))
+        db.setTransactionSuccessful()
+    } finally {
+        db.endTransaction()
+    }
+}
+
+fun StatsDb.addToPlaylist(playlistId: Long, track: LibraryTrack) {
+    val db = writableDatabase
+    var position = 0
+    db.rawQuery("SELECT COALESCE(MAX(position), 0) + 1 FROM playlist_tracks WHERE playlist_id = ?", arrayOf(playlistId.toString()))
+        .use { if (it.moveToFirst()) position = it.getInt(0) }
+    val values = ContentValues().apply {
+        put("playlist_id", playlistId)
+        put("track_key", track.trackKey)
+        put("artists", track.artists)
+        put("title", track.title)
+        put("position", position)
+    }
+    db.insertWithOnConflict("playlist_tracks", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+}
+
+fun StatsDb.removeFromPlaylist(playlistId: Long, trackKey: String) {
+    writableDatabase.delete("playlist_tracks", "playlist_id = ? AND track_key = ?", arrayOf(playlistId.toString(), trackKey))
+}
+
+/** Треки плейлиста, которые сейчас есть в библиотеке, в порядке добавления. */
+fun StatsDb.userPlaylistTracks(playlistId: Long): List<LibraryTrack> =
+    readableDatabase.rawQuery(
+        "SELECT MIN(l.uri), l.title, l.artists, l.artist_keys, l.album, l.duration_ms, l.track_key, " +
+                "(SELECT COUNT(*) FROM plays p WHERE p.track_key = l.track_key) " +
+                "FROM playlist_tracks pt JOIN library_tracks l ON l.track_key = pt.track_key " +
+                "WHERE pt.playlist_id = ? GROUP BY pt.track_key ORDER BY pt.position",
+        arrayOf(playlistId.toString())
+    ).use { c ->
+        val list = mutableListOf<LibraryTrack>()
+        while (c.moveToNext()) {
+            list.add(
+                LibraryTrack(
+                    c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                    c.getString(4).orEmpty(), c.getLong(5), c.getString(6), c.getInt(7)
+                )
+            )
+        }
+        list
+    }
+
+/** Плейлисты с составом (без привязки к файлам): для резервной копии. */
+fun StatsDb.exportPlaylists(): List<Pair<String, List<Favorite>>> {
+    val out = mutableListOf<Pair<String, List<Favorite>>>()
+    for (p in playlists()) {
+        val items = readableDatabase.rawQuery(
+            "SELECT track_key, artists, title FROM playlist_tracks WHERE playlist_id = ? ORDER BY position",
+            arrayOf(p.id.toString())
+        ).use { c ->
+            val list = mutableListOf<Favorite>()
+            while (c.moveToNext()) list.add(Favorite(c.getString(0), c.getString(1), c.getString(2), ""))
+            list
+        }
+        out.add(p.name to items)
+    }
+    return out
+}
+
+/** Восстанавливает плейлист из копии: если плейлист с таким именем есть, дополняет его. */
+fun StatsDb.importPlaylist(name: String, items: List<Favorite>) {
+    val existing = playlists().firstOrNull { it.name == name }
+    val id = existing?.id ?: createPlaylist(name)
+    val db = writableDatabase
+    var position = 0
+    db.rawQuery("SELECT COALESCE(MAX(position), 0) FROM playlist_tracks WHERE playlist_id = ?", arrayOf(id.toString()))
+        .use { if (it.moveToFirst()) position = it.getInt(0) }
+    for (f in items) {
+        position++
+        val values = ContentValues().apply {
+            put("playlist_id", id)
+            put("track_key", f.trackKey)
+            put("artists", f.artists)
+            put("title", f.title)
+            put("position", position)
+        }
+        db.insertWithOnConflict("playlist_tracks", null, values, SQLiteDatabase.CONFLICT_IGNORE)
     }
 }
 

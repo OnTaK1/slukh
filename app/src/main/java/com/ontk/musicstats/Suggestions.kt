@@ -3,6 +3,7 @@ package com.ontk.musicstats
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,6 +56,10 @@ object Suggestions {
         return Suggestion(c.trackKey, c.artists, c.title, c.plays, c.packageName, db.findLocal(c.artists, c.title))
     }
 
+    /** Обычный поиск в браузере по исполнителю и названию, без привязки к конкретному сайту. */
+    fun webSearchUrl(artists: String, title: String): String =
+        "https://duckduckgo.com/?q=" + Uri.encode("${artists.substringBefore(',')} $title")
+
     fun bandcampUrl(artists: String, title: String): String =
         "https://bandcamp.com/search?q=" + Uri.encode("${artists.substringBefore(',')} $title") + "&item_type=t"
 }
@@ -99,11 +104,6 @@ fun SuggestionCard(s: Suggestion) {
                     onClick = { PlayerController.playQueue(context, listOf(s.local)) },
                     shape = PillShape
                 ) { Text("Включить из библиотеки") }
-            } else if (s.packageName.isNotEmpty()) {
-                Button(
-                    onClick = { PlayerLauncher.play(context, s.artists, s.title, s.packageName) },
-                    shape = PillShape
-                ) { Text("Открыть в ${sourceName(s.packageName)}") }
             }
             OutlinedButton(
                 onClick = {
@@ -113,13 +113,21 @@ fun SuggestionCard(s: Suggestion) {
                 shape = PillShape
             ) { Text("В любимое") }
             OutlinedButton(
+                onClick = { openUrl(context, Suggestions.webSearchUrl(s.artists, s.title)) },
+                shape = PillShape
+            ) { Text("Найти в интернете") }
+            OutlinedButton(
                 onClick = { openUrl(context, Suggestions.bandcampUrl(s.artists, s.title)) },
                 shape = PillShape
-            ) { Text("Найти и поддержать") }
+            ) { Text("Поддержать") }
             TextButton(onClick = {
                 db.dismissSuggestion(s.trackKey)
                 Suggestions.tick++
             }) { Text("Не предлагать") }
+            TextButton(onClick = {
+                AppSettings.setSuggestionsEnabled(context, false)
+                Toast.makeText(context, "Подсказки скрыты. Включить: Настройки → Подсказки", Toast.LENGTH_LONG).show()
+            }) { Text("Скрыть подсказки") }
         }
     }
 }
@@ -149,7 +157,7 @@ fun SuggestionsPanel() {
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "Подсказка появляется на главном экране. Сам Slukh ничего не скачивает из сервисов.",
+            "Подсказка появляется на вкладке «Музыка». Сам Slukh ничего не скачивает из сервисов.",
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant
         )

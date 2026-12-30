@@ -154,6 +154,47 @@ object Backup {
         }
         w.endArray()
 
+        w.name("playlists").beginArray()
+        for ((name, items) in db.exportPlaylists()) {
+            w.beginObject()
+            w.name("n").value(name)
+            w.name("t").beginArray()
+            for (f in items) {
+                w.beginObject()
+                w.name("k").value(f.trackKey)
+                w.name("a").value(f.artists)
+                w.name("t").value(f.title)
+                w.endObject()
+            }
+            w.endArray()
+            w.endObject()
+        }
+        w.endArray()
+
+        w.name("track_eq").beginArray()
+        for ((key, gains) in db.allTrackEq()) {
+            w.beginObject()
+            w.name("k").value(key)
+            w.name("g").value(gains)
+            w.endObject()
+        }
+        w.endArray()
+
+        w.name("transitions").beginArray()
+        for ((from, to, spec) in db.allTransitions()) {
+            w.beginObject()
+            w.name("f").value(from)
+            w.name("to").value(to)
+            w.name("x").value(spec.exitMs)
+            w.name("e").value(spec.entryMs)
+            w.name("d").value(spec.durationMs)
+            w.name("c").value(spec.curve.name)
+            w.name("b").value(spec.bassSwap)
+            spec.mix?.let { w.name("m").value(it.encode()) }
+            w.endObject()
+        }
+        w.endArray()
+
         w.endObject()
         w.close()
     }
@@ -433,6 +474,96 @@ object Backup {
                                 }
                                 r.endObject()
                                 if (key.isNotEmpty() && title.isNotEmpty()) db.addFavorite(key, artists, title, pkg)
+                            }
+                            r.endArray()
+                        }
+                        "playlists" -> {
+                            r.beginArray()
+                            while (r.hasNext()) {
+                                var name = ""
+                                val items = mutableListOf<Favorite>()
+                                r.beginObject()
+                                while (r.hasNext()) {
+                                    when (r.nextName()) {
+                                        "n" -> name = r.stringOrNull().orEmpty().take(40)
+                                        "t" -> {
+                                            r.beginArray()
+                                            while (r.hasNext()) {
+                                                var key = ""
+                                                var artists = ""
+                                                var title = ""
+                                                r.beginObject()
+                                                while (r.hasNext()) {
+                                                    when (r.nextName()) {
+                                                        "k" -> key = r.stringOrNull().orEmpty()
+                                                        "a" -> artists = r.stringOrNull().orEmpty()
+                                                        "t" -> title = r.stringOrNull().orEmpty()
+                                                        else -> r.skipValue()
+                                                    }
+                                                }
+                                                r.endObject()
+                                                if (key.isNotEmpty() && title.isNotEmpty()) {
+                                                    items.add(Favorite(key, artists, title, ""))
+                                                }
+                                            }
+                                            r.endArray()
+                                        }
+                                        else -> r.skipValue()
+                                    }
+                                }
+                                r.endObject()
+                                if (name.isNotBlank()) db.importPlaylist(name, items)
+                            }
+                            r.endArray()
+                        }
+                        "track_eq" -> {
+                            r.beginArray()
+                            while (r.hasNext()) {
+                                var key = ""
+                                var gains: List<Float>? = null
+                                r.beginObject()
+                                while (r.hasNext()) {
+                                    when (r.nextName()) {
+                                        "k" -> key = r.stringOrNull().orEmpty()
+                                        "g" -> gains = Eq.decode(r.stringOrNull())
+                                        else -> r.skipValue()
+                                    }
+                                }
+                                r.endObject()
+                                if (key.isNotEmpty() && gains != null && db.trackEq(key) == null) db.saveTrackEq(key, gains)
+                            }
+                            r.endArray()
+                        }
+                        "transitions" -> {
+                            r.beginArray()
+                            while (r.hasNext()) {
+                                var from = ""
+                                var to = ""
+                                var exit = -1L
+                                var entry = 0L
+                                var dur = 6000L
+                                var curve = TransitionCurve.FADE
+                                var bass = false
+                                var mix: MixCurves? = null
+                                r.beginObject()
+                                while (r.hasNext()) {
+                                    when (r.nextName()) {
+                                        "f" -> from = r.stringOrNull().orEmpty()
+                                        "to" -> to = r.stringOrNull().orEmpty()
+                                        "x" -> exit = r.nextLong()
+                                        "e" -> entry = r.nextLong()
+                                        "d" -> dur = r.nextLong()
+                                        "c" -> curve = TransitionCurve.entries.firstOrNull { it.name == r.stringOrNull() }
+                                            ?: TransitionCurve.FADE
+                                        "b" -> bass = r.nextBoolean()
+                                        "m" -> mix = MixCurves.decode(r.stringOrNull())
+                                        else -> r.skipValue()
+                                    }
+                                }
+                                r.endObject()
+                                if (from.isNotEmpty() && to.isNotEmpty() && db.transitionFor(from, to) == null) {
+                                    db.saveTransition(from, to, TransitionSpec(exit, entry, dur.coerceIn(0L, 20_000L), curve, bass, mix))
+                                }
                             }
                             r.endArray()
                         }
